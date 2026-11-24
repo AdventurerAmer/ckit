@@ -49,13 +49,44 @@ func (kv *KV) StringOr(key string, def string) string {
 	return def
 }
 
+func (kv *KV) OneOf(key string, allowed ...string) string {
+	val, ok := kv.get(key)
+	if !ok {
+		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
+		return ""
+	}
+	if !slices.Contains(allowed, val) {
+		kv.mapErr(key, fmt.Errorf("value of key %q can only be one of %+v", key, allowed))
+		return ""
+	}
+	return val
+}
+
+func (kv *KV) CSV(key string) []string {
+	s, ok := kv.get(key)
+	if !ok {
+		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+func (kv *KV) CSVOr(key string, def []string) []string {
+	s, ok := kv.get(key)
+	if !ok {
+		return def
+	}
+	return strings.Split(s, ",")
+}
+
 func (kv *KV) Int(key string) int {
 	s, ok := kv.get(key)
 	if !ok {
 		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
 		return 0
 	}
-	return kv.parseInt(key, s)
+	val, _ := kv.parseInt(key, s)
+	return val
 }
 
 func (kv *KV) IntOr(key string, def int) int {
@@ -63,7 +94,70 @@ func (kv *KV) IntOr(key string, def int) int {
 	if !ok {
 		return def
 	}
-	return kv.parseInt(key, s)
+	val, _ := kv.parseInt(key, s)
+	return val
+}
+
+func (kv *KV) IntRange(key string, min, max int) int {
+	s, ok := kv.get(key)
+	if !ok {
+		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
+		return 0
+	}
+	val, err := kv.parseInt(key, s)
+	if err != nil {
+		return 0
+	}
+	if min > max {
+		min, max = max, min
+	}
+	if val < min || val > max {
+		kv.mapErr(key, fmt.Errorf("value of key %q is not between %d and %d", key, min, max))
+		return 0
+	}
+	return val
+}
+
+func (kv *KV) Float(key string) float64 {
+	s, ok := kv.get(key)
+	if !ok {
+		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
+		return 0
+	}
+	val, _ := kv.parseFloat(key, s)
+	return val
+}
+
+func (kv *KV) FloatOr(key string, def float64) float64 {
+	s, ok := kv.get(key)
+	if !ok {
+		return def
+	}
+	val, _ := kv.parseFloat(key, s)
+	return val
+}
+
+func (kv *KV) FloatRange(key string, min, max float64) float64 {
+	s, ok := kv.get(key)
+	if !ok {
+		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
+		return 0
+	}
+	val, err := kv.parseFloat(key, s)
+	if err != nil {
+		return 0
+	}
+
+	if min > max {
+		min, max = max, min
+	}
+
+	if val < min || val > max {
+		kv.mapErr(key, fmt.Errorf("value of key %q is not between %f and %f", key, min, max))
+		return 0
+	}
+
+	return val
 }
 
 func (kv *KV) Bool(key string) bool {
@@ -83,30 +177,14 @@ func (kv *KV) BoolOr(key string, def bool) bool {
 	return kv.parseBool(key, s)
 }
 
-func (kv *KV) Float(key string) float64 {
-	s, ok := kv.get(key)
-	if !ok {
-		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
-		return 0
-	}
-	return kv.parseFloat(key, s)
-}
-
-func (kv *KV) FloatOr(key string, def float64) float64 {
-	s, ok := kv.get(key)
-	if !ok {
-		return def
-	}
-	return kv.parseFloat(key, s)
-}
-
 func (kv *KV) Duration(key string) time.Duration {
 	s, ok := kv.get(key)
 	if !ok {
 		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
 		return 0
 	}
-	return kv.parseDuration(key, s)
+	val, _ := kv.parseDuration(key, s)
+	return val
 }
 
 func (kv *KV) DurationOr(key string, def time.Duration) time.Duration {
@@ -114,24 +192,28 @@ func (kv *KV) DurationOr(key string, def time.Duration) time.Duration {
 	if !ok {
 		return def
 	}
-	return kv.parseDuration(key, s)
+	val, _ := kv.parseDuration(key, s)
+	return val
 }
 
-func (kv *KV) CSV(key string) []string {
+func (kv *KV) DurationRange(key string, min, max time.Duration) time.Duration {
 	s, ok := kv.get(key)
 	if !ok {
 		kv.mapErr(key, fmt.Errorf("key %q is missing", key))
-		return nil
+		return 0
 	}
-	return strings.Split(s, ",")
-}
-
-func (kv *KV) CSVOr(key string, def []string) []string {
-	s, ok := kv.get(key)
-	if !ok {
-		return def
+	val, err := kv.parseDuration(key, s)
+	if err != nil {
+		return time.Duration(0)
 	}
-	return strings.Split(s, ",")
+	if min > max {
+		min, max = max, min
+	}
+	if val < min || val > max {
+		kv.mapErr(key, fmt.Errorf("value of key %q is not between %+v and %+v", key, min, max))
+		return time.Duration(0)
+	}
+	return val
 }
 
 func (kv *KV) Err() error {
@@ -161,13 +243,22 @@ func (kv *KV) mapErr(key string, err error) {
 	kv.errs[key] = err
 }
 
-func (kv *KV) parseInt(key, s string) int {
+func (kv *KV) parseInt(key, s string) (int, error) {
 	val, err := strconv.Atoi(s)
 	if err != nil {
 		kv.mapErr(key, fmt.Errorf("invalid int for key %q: %w", key, err))
-		return 0
+		return 0, err
 	}
-	return val
+	return val, nil
+}
+
+func (kv *KV) parseFloat(key, s string) (float64, error) {
+	val, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		kv.mapErr(key, fmt.Errorf("invalid float for key %q: %w", key, err))
+		return 0, err
+	}
+	return val, nil
 }
 
 func (kv *KV) parseBool(key, s string) bool {
@@ -179,20 +270,11 @@ func (kv *KV) parseBool(key, s string) bool {
 	return val
 }
 
-func (kv *KV) parseFloat(key, s string) float64 {
-	val, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		kv.mapErr(key, fmt.Errorf("invalid float for key %q: %w", key, err))
-		return 0
-	}
-	return val
-}
-
-func (kv *KV) parseDuration(key, s string) time.Duration {
+func (kv *KV) parseDuration(key, s string) (time.Duration, error) {
 	val, err := time.ParseDuration(s)
 	if err != nil {
 		kv.mapErr(key, fmt.Errorf("invalid duration for key %q: %w", key, err))
-		return 0
+		return time.Duration(0), err
 	}
-	return val
+	return val, nil
 }
