@@ -1,7 +1,7 @@
-.PHONY: build-sandbox run-sandbox
+VERSION := -ldflags="-X main.version=$$(git describe --tags --always)"
 
-build-sandbox:
-	@go build -o ./bin/sandbox ./cmd/sandbox 
+.PHONY: run-auth
 
-run-sandbox: build-sandbox
-	@APP_ENV=local PORT=8080 ./bin/sandbox
+run-auth:
+	@go build $(VERSION) -o ./bin/auth ./cmd/auth 
+	@APP_ENV=development PORT=3030 ./bin/auth
