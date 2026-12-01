@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/AdventurerAmer/ckit/config"
 	"github.com/AdventurerAmer/ckit/logging"
@@ -34,15 +38,44 @@ func main() {
 		Version: version,
 	})
 
-	srv := http.Server{
-		Addr: fmt.Sprintf(":%d", cfg.Port),
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write(append([]byte(`{"status": "ok"}`), '\n'))
+	})
+
+	srv := &http.Server{
+		Handler:      mux,
+		Addr:         fmt.Sprintf(":%d", cfg.Port),
+		IdleTimeout:  60 * time.Second,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 30 * time.Second,
 	}
 
-	logger.Info("starting http server", "port", cfg.Port)
-	defer logger.Info("server http shutdown", "port", cfg.Port)
+	go func() {
+		logger.Info("starting http server", "port", cfg.Port)
+		defer logger.Info("server http was shutdown", "port", cfg.Port)
 
-	if err := srv.ListenAndServe(); err != nil && errors.Is(err, http.ErrServerClosed) {
-		logger.Error("server failed", "error", err)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	sigCtx, cancelSig := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancelSig()
+
+	<-sigCtx.Done()
+
+	logger.Info("graceful shutdown started")
+	defer logger.Info("graceful shutdown ended")
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelShutdown()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("graceful shutdown failed", "error", err)
 		os.Exit(1)
 	}
 }

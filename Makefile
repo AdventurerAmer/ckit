@@ -1,4 +1,8 @@
-VERSION := -ldflags="-X main.version=$$(git describe --tags --always)"
+VERSION := -ldflags="-X 'main.version=$$(git describe --tags --always)'"
+
+.PHONY: version
+version:
+	@git describe --tags --always
 
 .PHONY: run-auth
 
