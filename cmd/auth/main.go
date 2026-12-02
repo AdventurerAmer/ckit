@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/AdventurerAmer/ckit/config"
+	"github.com/AdventurerAmer/ckit/db/postgres"
 	"github.com/AdventurerAmer/ckit/logging"
 )
 
@@ -20,11 +21,13 @@ func main() {
 	env := config.NewEnvKV()
 
 	cfg := struct {
-		AppEnv string
-		Port   int
+		AppEnv      string
+		Port        int
+		PostgresDSN string
 	}{
-		AppEnv: env.OneOf("APP_ENV", "development", "production"),
-		Port:   env.Int("PORT"),
+		AppEnv:      env.OneOf("APP_ENV", "development", "production"),
+		Port:        env.Int("PORT"),
+		PostgresDSN: env.String("POSTGRES_DSN"),
 	}
 
 	if err := env.Err(); err != nil {
@@ -37,6 +40,13 @@ func main() {
 		Service: "auth",
 		Version: version,
 	})
+
+	pool, err := postgres.NewPool(context.Background(), cfg.PostgresDSN, 15)
+	if err != nil {
+		logger.Error("failed to connect to postgres", "error", err)
+		os.Exit(1)
+	}
+	_ = pool
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
