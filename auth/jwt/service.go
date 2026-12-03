@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -86,6 +88,71 @@ func (s *Service) Register(ctx context.Context, email, password string) (User, e
 	return User{Id: u.Id, Email: email, CreatedAt: u.CreatedAt}, nil
 }
 
+func (s *Service) Refresh(ctx context.Context, token string) (Tokens, error) {
+	var tokens Tokens
+	fn := func(tctx context.Context) error {
+		old, err := s.store.GetRefreshTokenForUpdate(tctx, hashToken(token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidRefreshToken
+		}
+		if err != nil {
+			return fmt.Errorf("get refresh token: %w", err)
+		}
+		if old.RevokedAt != nil || !old.ExpiresAt.After(time.Now()) {
+			return ErrInvalidRefreshToken
+		}
+		if old.RotatedAt != nil {
+			n, err := s.store.RevokeFamily(tctx, old.FamilyId)
+			if err != nil {
+				return fmt.Errorf("revoke family: %w", err)
+			}
+			slog.WarnContext(tctx, "refresh token reused, family revoked",
+				"user_id", old.UserId, "family_id", old.FamilyId, "revoken", n)
+			return ErrInvalidRefreshToken
+		}
+		if err := s.store.RotateRefreshToken(tctx, old.Id); err != nil {
+			return fmt.Errorf("rotate refresh token: %w", err)
+		}
+		tokens, err = s.issue(tctx, old.UserId, old.FamilyId, &old.Id)
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+
+	if err := s.store.WithTx(ctx, fn); err != nil {
+		return Tokens{}, fmt.Errorf("translation: %w", err)
+	}
+
+	return tokens, nil
+}
+
+func (s *Service) Login(ctx context.Context, email, password string) (Tokens, error) {
+	u, err := s.store.GetUserByEmail(ctx, strings.TrimSpace(email))
+	if errors.Is(err, pgx.ErrNoRows) {
+		auth.VerifyPassword(ctx, password, s.dummyHash)
+		return Tokens{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return Tokens{}, fmt.Errorf("get user: %w", err)
+	}
+	ok, err := auth.VerifyPassword(ctx, password, u.PasswordHash)
+	if err != nil {
+		return Tokens{}, nil
+	}
+	if !ok {
+		return Tokens{}, ErrInvalidCredentials
+	}
+	return s.issue(ctx, u.Id, uuid.New(), nil)
+}
+
+func (s *Service) Logout(ctx context.Context, token string) error {
+	if err := s.store.RevokeFamilyOf(ctx, hashToken(token)); err != nil {
+		return fmt.Errorf("revoke family: %w", err)
+	}
+	return nil
+}
+
 // User returns the user with the given ID.
 func (s *Service) User(ctx context.Context, id uuid.UUID) (User, error) {
 	u, err := s.store.GetUser(ctx, id)
@@ -100,6 +167,19 @@ func (s *Service) User(ctx context.Context, id uuid.UUID) (User, error) {
 		Email:     u.Email,
 		CreatedAt: u.CreatedAt,
 	}, nil
+}
+
+func (s *Service) issue(ctx context.Context, userId, family uuid.UUID, parent *uuid.UUID) (Tokens, error) {
+	now := time.Now()
+	access, err := s.signer.Issue(userId, now)
+	if err != nil {
+		return Tokens{}, err
+	}
+	refresh := newRefreshToken()
+	if err := s.store.CreateRefreshToken(ctx, userId, hashToken(refresh), family, parent, now.Add(s.refreshTTL)); err != nil {
+		return Tokens{}, fmt.Errorf("store refresh token: %w", err)
+	}
+	return Tokens{Access: access, ExpiresIn: s.signer.ttl, Refresh: refresh}, nil
 }
 
 func newRefreshToken() string {
